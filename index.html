@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <title>Easy Firebase Uploader (No Server Required)</title>
+    <script src="https://www.gstatic.com/firebasejs/9.6.1/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/9.6.1/firebase-firestore-compat.js"></script>
+    <style>
+        body {
+            font-family: 'Segoe UI', sans-serif;
+            padding: 30px;
+            background: #f0f2f5;
+        }
+        
+        .container {
+            max-width: 800px;
+            margin: 0 auto;
+            background: white;
+            padding: 25px;
+            border-radius: 12px;
+            box-shadow: 0 4px 15px rgba(0, 0, 0, 0.1);
+        }
+        
+        h2 {
+            text-align: center;
+            color: #333;
+        }
+        
+        textarea {
+            width: 100%;
+            height: 250px;
+            padding: 15px;
+            border: 2px solid #ccc;
+            border-radius: 8px;
+            font-family: monospace;
+            font-size: 14px;
+            box-sizing: border-box;
+        }
+        
+        textarea:focus {
+            border-color: #007bff;
+            outline: none;
+        }
+        
+        .controls {
+            margin-top: 20px;
+            display: flex;
+            gap: 15px;
+            align-items: center;
+            background: #eef;
+            padding: 15px;
+            border-radius: 8px;
+        }
+        
+        select {
+            padding: 12px;
+            font-size: 16px;
+            border-radius: 5px;
+            border: 1px solid #ccc;
+            flex-grow: 1;
+            cursor: pointer;
+        }
+        
+        button {
+            padding: 12px 30px;
+            background: #007bff;
+            color: white;
+            border: none;
+            border-radius: 5px;
+            cursor: pointer;
+            font-size: 16px;
+            font-weight: bold;
+            transition: 0.3s;
+        }
+        
+        button:hover {
+            background: #0056b3;
+        }
+        
+        button:disabled {
+            background: #ccc;
+            cursor: not-allowed;
+        }
+        
+        #status {
+            margin-top: 20px;
+            padding: 15px;
+            background: #fff3cd;
+            border-radius: 5px;
+            white-space: pre-wrap;
+            font-weight: bold;
+            color: #856404;
+            display: none;
+        }
+    </style>
+</head>
+
+<body>
+    <div class="container">
+        <h2>🚀 Ticket Uploader (Desktop Version)</h2>
+        <p>1. Copy & Paste JSON here (Auto-fixes brackets):</p>
+
+        <textarea id="jsonInput" placeholder='Paste your data here...'></textarea>
+
+        <div class="controls">
+            <label><strong>2. Select Tier:</strong></label>
+            <select id="tierSelect">
+                <option value="vip">VIP (VT...)</option>
+                <option value="gold">Gold (GT...)</option>
+                <option value="silver">Silver (ST...)</option>
+            </select>
+
+            <button id="uploadBtn" onclick="startUpload()">3. Start Upload</button>
+        </div>
+
+        <div id="status"></div>
+    </div>
+
+    <script>
+        // 1. Firebase Config (Compat Mode)
+        const firebaseConfig = {
+            apiKey: "AIzaSyAkgVaRLGaN-igboLRYjzASzlRkjaLLhvM",
+            authDomain: "tickets-175ad.firebaseapp.com",
+            projectId: "tickets-175ad",
+            storageBucket: "tickets-175ad.firebasestorage.app",
+            messagingSenderId: "721168492796",
+            appId: "1:721168492796:web:da626fe858e764d5774f79",
+            measurementId: "G-EHNMGWSFBY"
+        };
+
+        // Initialize Firebase Global Variable
+        firebase.initializeApp(firebaseConfig);
+        const db = firebase.firestore();
+
+        async function startUpload() {
+            const input = document.getElementById('jsonInput').value.trim();
+            const selectedTier = document.getElementById('tierSelect').value;
+            const statusDiv = document.getElementById('status');
+            const btn = document.getElementById('uploadBtn');
+
+            statusDiv.style.display = 'block';
+
+            if (!input) {
+                statusDiv.innerText = "❌ Please paste data first!";
+                statusDiv.style.backgroundColor = "#f8d7da";
+                statusDiv.style.color = "#721c24";
+                return;
+            }
+
+            try {
+                btn.disabled = true;
+                btn.innerText = "Processing...";
+                statusDiv.innerText = "🔄 Reading Data...";
+                statusDiv.style.backgroundColor = "#fff3cd";
+                statusDiv.style.color = "#856404";
+
+                // --- AUTO FIX LOGIC ---
+                let cleanInput = input;
+                // If wrapped in "vip {[ ... ]}", extract array
+                if (cleanInput.includes('[')) {
+                    const start = cleanInput.indexOf('[');
+                    const end = cleanInput.lastIndexOf(']');
+                    if (end > start) cleanInput = cleanInput.substring(start, end + 1);
+                }
+
+                // Try parse, add brackets if missing
+                let data = [];
+                try {
+                    data = JSON.parse(cleanInput);
+                } catch (e) {
+                    try {
+                        data = JSON.parse(`[${cleanInput}]`);
+                    } catch (e2) {
+                        throw new Error("JSON Format မှားနေပါသည်။ Copy ကူးတာ စစ်ပေးပါ။");
+                    }
+                }
+
+                if (!Array.isArray(data)) throw new Error("Data is not a list (Array)!");
+
+                statusDiv.innerText = `⏳ Uploading ${data.length} tickets to ${selectedTier.toUpperCase()}...`;
+
+                // --- UPLOAD BATCH LOGIC ---
+                const batchSize = 450;
+                let batch = db.batch();
+                let count = 0;
+                let total = 0;
+
+                for (const item of data) {
+                    // Smart ID Detection
+                    let ticketID = item["Ticket_no"] || item["Ticket no"] || item["ticket_no"];
+
+                    // Fix for weird format {"VT001": "VT002"}
+                    if (!ticketID) {
+                        const values = Object.values(item);
+                        if (values.length > 0) ticketID = values[0];
+                    }
+
+                    if (!ticketID) continue;
+
+                    const docRef = db.collection("Users").doc(String(ticketID).trim());
+                    batch.set(docRef, {
+                        tier: selectedTier,
+                        prize: "",
+                        used: false
+                    });
+
+                    count++;
+                    total++;
+
+                    if (count === batchSize) {
+                        await batch.commit();
+                        batch = db.batch();
+                        count = 0;
+                        statusDiv.innerText = `🚀 Uploaded ${total} / ${data.length}...`;
+                    }
+                }
+
+                if (count > 0) {
+                    await batch.commit();
+                }
+
+                statusDiv.innerHTML = `✅ <b>SUCCESS!</b><br>Uploaded ${total} tickets successfully!`;
+                statusDiv.style.backgroundColor = "#d4edda";
+                statusDiv.style.color = "#155724";
+
+            } catch (error) {
+                console.error(error);
+                statusDiv.innerText = "❌ Error: " + error.message;
+                statusDiv.style.backgroundColor = "#f8d7da";
+                statusDiv.style.color = "#721c24";
+            } finally {
+                btn.disabled = false;
+                btn.innerText = "3. Start Upload";
+            }
+        }
+    </script>
+</body>
+
+</html>
